@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal capability for the Anchor windows. The remote Anchor UI only needs Tauri IPC for the injected shell script (window dragging, Ctrl+Q and the settings shortcut); all app commands are handled by the application itself.",
+  "windows": ["main", "settings"],
+  "remote": {
+    "urls": ["https://*", "https://*:*", "http://*", "http://*:*"]
+  },
+  "permissions": ["core:window:allow-start-dragging"]
+}

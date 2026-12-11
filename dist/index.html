@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Anchor</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f0f4f8;
+        --surface: #ffffff;
+        --text: #2d3142;
+        --muted: #6b7a8f;
+        --border: #d8dee6;
+        --accent: #ef8354;
+        --accent-text: #ffffff;
+        --danger: #c2412d;
+        --focus: #2d3142;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #111214;
+          --surface: #1c1d21;
+          --text: #eaeaea;
+          --muted: #9ca8b8;
+          --border: #34353a;
+          --accent: #ef8354;
+          --accent-text: #1c1d21;
+          --danger: #ff8a73;
+          --focus: #ef8354;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 14px;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+      }
+      main {
+        width: min(440px, 100%);
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 28px;
+        box-shadow: 0 18px 40px rgba(17, 18, 20, 0.08);
+      }
+      .mark { width: 52px; height: 52px; border-radius: 12px; display: block; margin-bottom: 18px; }
+      h1 { font-size: 19px; line-height: 1.3; margin: 0 0 6px; letter-spacing: -0.01em; }
+      p.lead { margin: 0 0 22px; color: var(--muted); line-height: 1.5; }
+      label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 7px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      input[type="url"], input[type="text"] {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--text);
+        font: inherit;
+        outline: none;
+      }
+      input:focus { border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 18%, transparent); }
+      .actions { display: flex; gap: 10px; align-items: center; margin-top: 14px; }
+      button {
+        font: inherit;
+        font-weight: 600;
+        border: 0;
+        border-radius: 9px;
+        padding: 10px 16px;
+        cursor: pointer;
+        background: var(--accent);
+        color: var(--accent-text);
+      }
+      button:disabled { opacity: 0.55; cursor: default; }
+      button.secondary { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+      .status { min-height: 20px; margin: 14px 0 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+      .status.error { color: var(--danger); }
+      .hint { margin: 22px 0 0; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; line-height: 1.6; }
+      kbd { font: inherit; font-size: 11px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; }
+      .hidden { display: none !important; }
+      .spinner {
+        width: 18px; height: 18px; border-radius: 50%;
+        border: 2px solid color-mix(in srgb, var(--muted) 30%, transparent);
+        border-top-color: var(--muted);
+        animation: spin 0.8s linear infinite;
+        display: inline-block;
+        vertical-align: -4px;
+        margin-right: 8px;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img class="mark" src="anchor-icon.png" alt="" />
+      <h1 id="title">Connect to Anchor</h1>
+      <p class="lead" id="lead">Enter the address of your Anchor server to get started.</p>
+
+      <form id="connect-form">
+        <label for="server">Server URL</label>
+        <input id="server" type="text" placeholder="https://anchor.example.com" autocomplete="url" spellcheck="false" autofocus />
+        <div class="actions">
+          <button id="connect" type="submit">Connect</button>
+          <button id="anyway" type="button" class="secondary hidden">Connect anyway</button>
+        </div>
+      </form>
+
+      <p class="status" id="status" role="status"></p>
+
+      <p class="hint">
+        Settings: <kbd>Ctrl</kbd> + <kbd>,</kbd> &nbsp;·&nbsp; Quit: <kbd>Ctrl</kbd> + <kbd>Q</kbd>
+      </p>
+    </main>
+
+    <script>
+      const invoke = (cmd, args) =>
+        window.__TAURI__ && window.__TAURI__.core
+          ? window.__TAURI__.core.invoke(cmd, args)
+          : Promise.reject(new Error("Tauri API unavailable"));
+
+      const form = document.getElementById("connect-form");
+      const input = document.getElementById("server");
+      const connectBtn = document.getElementById("connect");
+      const anywayBtn = document.getElementById("anyway");
+      const statusEl = document.getElementById("status");
+      const titleEl = document.getElementById("title");
+      const leadEl = document.getElementById("lead");
+
+      let pendingUrl = null;
+
+      function setStatus(text, isError) {
+        statusEl.textContent = text || "";
+        statusEl.classList.toggle("error", Boolean(isError));
+      }
+
+      // Mirrors the Rust-side normalization: trim, default to https, drop
+      // trailing slashes.
+      function normalize(raw) {
+        let url = String(raw || "").trim();
+        if (!url) return null;
+        if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+        url = url.replace(/\/+$/, "");
+        try {
+          const parsed = new URL(url);
+          if (!parsed.hostname) return null;
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+          return url;
+        } catch {
+          return null;
+        }
+      }
+
+      async function checkServer(url) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch(url + "/api/health", {
+            signal: controller.signal,
+            headers: { accept: "application/json" },
+            cache: "no-store",
+          });
+          if (!response.ok) return false;
+          const data = await response.json();
+          return Boolean(data && data.app === "anchor");
+        } catch {
+          return false;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      async function connect(url) {
+        connectBtn.disabled = true;
+        anywayBtn.disabled = true;
+        setStatus("Connecting to " + url + "…");
+        try {
+          await invoke("set_server_url", { url });
+        } catch (error) {
+          setStatus(String(error), true);
+          connectBtn.disabled = false;
+          anywayBtn.disabled = false;
+        }
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const url = normalize(input.value);
+        if (!url) {
+          setStatus("That does not look like a valid server URL.", true);
+          return;
+        }
+        input.value = url;
+        pendingUrl = url;
+        connectBtn.disabled = true;
+        anywayBtn.classList.add("hidden");
+        setStatus("Checking " + url + "…");
+        if (await checkServer(url)) {
+          await connect(url);
+        } else {
+          connectBtn.disabled = false;
+          setStatus(
+            "Could not reach an Anchor server at that address. Check the URL, or connect anyway if the server is just slow or blocks cross-origin checks.",
+            true
+          );
+          anywayBtn.classList.remove("hidden");
+        }
+      });
+
+      anywayBtn.addEventListener("click", () => {
+        if (pendingUrl) connect(pendingUrl);
+      });
+
+      (async () => {
+        try {
+          const config = await invoke("get_config");
+          if (config && config.server_url) {
+            form.classList.add("hidden");
+            titleEl.textContent = "Opening Anchor";
+            leadEl.innerHTML = '<span class="spinner"></span>';
+            setStatus("Loading " + config.server_url + "…");
+            window.location.replace(config.server_url);
+          }
+        } catch (error) {
+          setStatus("Could not read settings: " + String(error), true);
+        }
+      })();
+    </script>
+  </body>
+</html>

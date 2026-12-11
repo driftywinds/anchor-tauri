@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Anchor settings</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f0f4f8;
+        --surface: #ffffff;
+        --text: #2d3142;
+        --muted: #6b7a8f;
+        --border: #d8dee6;
+        --accent: #ef8354;
+        --accent-text: #ffffff;
+        --danger: #c2412d;
+        --focus: #2d3142;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #111214;
+          --surface: #1c1d21;
+          --text: #eaeaea;
+          --muted: #9ca8b8;
+          --border: #34353a;
+          --accent: #ef8354;
+          --accent-text: #1c1d21;
+          --danger: #ff8a73;
+          --focus: #ef8354;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 14px;
+        padding: 26px 28px 20px;
+        display: flex;
+        flex-direction: column;
+      }
+      header { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+      header img { width: 34px; height: 34px; border-radius: 8px; }
+      h1 { font-size: 17px; margin: 0; letter-spacing: -0.01em; }
+      header span { color: var(--muted); font-size: 12px; }
+      label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 7px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      input {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--text);
+        font: inherit;
+        outline: none;
+      }
+      input:focus { border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 18%, transparent); }
+      .current { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+      .current b { color: var(--text); font-weight: 600; }
+      .actions { display: flex; gap: 10px; margin-top: 16px; }
+      button {
+        font: inherit;
+        font-weight: 600;
+        border: 0;
+        border-radius: 9px;
+        padding: 9px 16px;
+        cursor: pointer;
+        background: var(--accent);
+        color: var(--accent-text);
+      }
+      button.secondary { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+      button:disabled { opacity: 0.55; cursor: default; }
+      .status { min-height: 20px; margin: 14px 0 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+      .status.error { color: var(--danger); }
+      .spacer { flex: 1; }
+      footer {
+        border-top: 1px solid var(--border);
+        margin-top: 18px;
+        padding-top: 12px;
+        color: var(--muted);
+        font-size: 12px;
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      kbd { font: inherit; font-size: 11px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 1px 5px; }
+      .hidden { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <img src="anchor-icon.png" alt="" />
+      <div>
+        <h1>Server settings</h1>
+        <span>Anchor desktop</span>
+      </div>
+    </header>
+
+    <p class="current">Currently connected to <b id="current">…</b></p>
+
+    <form id="settings-form">
+      <label for="server">Server URL</label>
+      <input id="server" type="text" placeholder="https://anchor.example.com" autocomplete="url" spellcheck="false" autofocus />
+      <div class="actions">
+        <button id="save" type="submit">Save</button>
+        <button id="cancel" type="button" class="secondary">Cancel</button>
+        <button id="anyway" type="button" class="secondary hidden">Save anyway</button>
+      </div>
+    </form>
+
+    <p class="status" id="status" role="status"></p>
+    <div class="spacer"></div>
+    <footer>
+      <span id="version">Anchor desktop</span>
+      <span><kbd>Ctrl</kbd> + <kbd>Q</kbd> to quit</span>
+    </footer>
+
+    <script>
+      const invoke = (cmd, args) =>
+        window.__TAURI__ && window.__TAURI__.core
+          ? window.__TAURI__.core.invoke(cmd, args)
+          : Promise.reject(new Error("Tauri API unavailable"));
+
+      const form = document.getElementById("settings-form");
+      const input = document.getElementById("server");
+      const saveBtn = document.getElementById("save");
+      const anywayBtn = document.getElementById("anyway");
+      const statusEl = document.getElementById("status");
+      const currentEl = document.getElementById("current");
+      const versionEl = document.getElementById("version");
+
+      let currentUrl = null;
+      let pendingUrl = null;
+
+      function setStatus(text, isError) {
+        statusEl.textContent = text || "";
+        statusEl.classList.toggle("error", Boolean(isError));
+      }
+
+      function normalize(raw) {
+        let url = String(raw || "").trim();
+        if (!url) return null;
+        if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+        url = url.replace(/\/+$/, "");
+        try {
+          const parsed = new URL(url);
+          if (!parsed.hostname) return null;
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+          return url;
+        } catch {
+          return null;
+        }
+      }
+
+      async function checkServer(url) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const response = await fetch(url + "/api/health", {
+            signal: controller.signal,
+            headers: { accept: "application/json" },
+            cache: "no-store",
+          });
+          if (!response.ok) return false;
+          const data = await response.json();
+          return Boolean(data && data.app === "anchor");
+        } catch {
+          return false;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      async function save(url) {
+        saveBtn.disabled = true;
+        anywayBtn.disabled = true;
+        setStatus("Saving…");
+        try {
+          await invoke("set_server_url", { url });
+        } catch (error) {
+          setStatus(String(error), true);
+          saveBtn.disabled = false;
+          anywayBtn.disabled = false;
+        }
+      }
+
+      function cancel() {
+        invoke("close_settings").catch(() => {});
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const url = normalize(input.value);
+        if (!url) {
+          setStatus("That does not look like a valid server URL.", true);
+          return;
+        }
+        input.value = url;
+        pendingUrl = url;
+        anywayBtn.classList.add("hidden");
+        if (currentUrl && url === currentUrl) {
+          cancel();
+          return;
+        }
+        saveBtn.disabled = true;
+        setStatus("Checking " + url + "…");
+        if (await checkServer(url)) {
+          await save(url);
+        } else {
+          saveBtn.disabled = false;
+          setStatus("Could not reach an Anchor server at that address.", true);
+          anywayBtn.classList.remove("hidden");
+        }
+      });
+
+      anywayBtn.addEventListener("click", () => {
+        if (pendingUrl) save(pendingUrl);
+      });
+
+      document.getElementById("cancel").addEventListener("click", cancel);
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          cancel();
+        }
+      });
+
+      (async () => {
+        try {
+          const config = await invoke("get_config");
+          currentUrl = (config && config.server_url) || null;
+          currentEl.textContent = currentUrl || "nothing yet";
+          input.value = currentUrl || "";
+          input.focus();
+          input.select();
+          const version = await invoke("app_version");
+          versionEl.textContent = "Anchor desktop v" + version;
+        } catch (error) {
+          setStatus("Could not read settings: " + String(error), true);
+        }
+      })();
+    </script>
+  </body>
+</html>
