@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use url::Url;
 
 const MAIN_WINDOW: &str = "main";
@@ -29,6 +31,10 @@ struct Config {
 
 struct AppState {
     config: Mutex<Config>,
+    /// Whether one of our windows currently has keyboard focus. Used by the
+    /// native shortcut handler (and to decide when the shortcuts are
+    /// registered at all).
+    focused: AtomicBool,
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +248,67 @@ fn shell_script() -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Native shortcuts (Ctrl+Q / Ctrl+,)
+// ---------------------------------------------------------------------------
+
+fn ctrl_q_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL), Code::KeyQ)
+}
+
+fn ctrl_comma_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::CONTROL), Code::Comma)
+}
+
+/// Registers or unregisters the native shortcuts. They are only registered
+/// while one of our windows is focused, so Ctrl+Q keeps its normal meaning in
+/// every other application.
+fn sync_shortcuts(app: &tauri::AppHandle, focused: bool) {
+    let global = app.global_shortcut();
+    for shortcut in [ctrl_q_shortcut(), ctrl_comma_shortcut()] {
+        let result = if focused {
+            global.register(shortcut.clone())
+        } else {
+            global.unregister(shortcut.clone())
+        };
+        if let Err(error) = result {
+            eprintln!("[anchor-tauri] shortcut {shortcut:?}: {error}");
+        }
+    }
+}
+
+/// Recomputes focus from the real window state and updates the shortcuts.
+/// Must run on a worker thread: the window queries dispatch to the main thread
+/// and block until they complete.
+fn refresh_focus(app: &tauri::AppHandle) {
+    let focused = app
+        .webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false));
+    app.state::<AppState>()
+        .focused
+        .store(focused, Ordering::SeqCst);
+    sync_shortcuts(app, focused);
+}
+
+/// Keeps the shortcut registration in sync with window focus. Debounced
+/// because moving focus between our own windows emits several events in a row.
+fn watch_focus(window: &tauri::WebviewWindow, app: tauri::AppHandle) {
+    window.on_window_event(move |event| {
+        if !matches!(
+            event,
+            tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Destroyed
+        ) {
+            return;
+        }
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            refresh_focus(&handle);
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Downloads
 // ---------------------------------------------------------------------------
 
@@ -395,7 +462,8 @@ fn open_settings_impl(app: &tauri::AppHandle) -> Result<(), String> {
     .enable_clipboard_access()
     .browser_accelerator_keys(false)
     .build()
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| err.to_string())
+    .map(|window| watch_focus(&window, app.clone()))?;
 
     Ok(())
 }
@@ -464,8 +532,29 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if !matches!(event.state(), ShortcutState::Pressed) {
+                        return;
+                    }
+                    if !app.state::<AppState>().focused.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    if shortcut == &ctrl_q_shortcut() {
+                        app.exit(0);
+                    } else if shortcut == &ctrl_comma_shortcut() {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            let _ = open_settings_impl(&app);
+                        });
+                    }
+                })
+                .build(),
+        )
         .manage(AppState {
             config: Mutex::new(Config::default()),
+            focused: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -496,7 +585,7 @@ fn main() {
                 .download_dir()
                 .unwrap_or_else(|_| std::env::temp_dir());
 
-            WebviewWindowBuilder::from_config(&handle, &window_config)?
+            let main_window = WebviewWindowBuilder::from_config(&handle, &window_config)?
                 .data_directory(webview_data_dir(&handle))
                 .initialization_script(shell_script())
                 .enable_clipboard_access()
@@ -545,6 +634,13 @@ fn main() {
                     NewWindowResponse::Deny
                 })
                 .build()?;
+
+            watch_focus(&main_window, handle.clone());
+            let focus_handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                refresh_focus(&focus_handle);
+            });
 
             setup_tray(app)?;
             Ok(())
