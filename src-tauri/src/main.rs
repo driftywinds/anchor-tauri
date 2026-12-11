@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -31,10 +30,6 @@ struct Config {
 
 struct AppState {
     config: Mutex<Config>,
-    /// Whether one of our windows currently has keyboard focus. Used by the
-    /// native shortcut handler (and to decide when the shortcuts are
-    /// registered at all).
-    focused: AtomicBool,
 }
 
 // ---------------------------------------------------------------------------
@@ -274,54 +269,20 @@ fn debug_log_line(message: &str) {
     }
 }
 
-/// Registers or unregisters the native shortcuts. They are only registered
-/// while one of our windows is focused, so Ctrl+Q keeps its normal meaning in
-/// every other application.
-fn sync_shortcuts(app: &tauri::AppHandle, focused: bool) {
+/// Registers the native shortcuts once. They stay registered for the app's
+/// lifetime so Ctrl+Q quits instantly, even before the webview is ready. The
+/// injected JS handler remains as a fallback when registration is unavailable.
+fn sync_shortcuts(app: &tauri::AppHandle) {
     let global = app.global_shortcut();
     for shortcut in [ctrl_q_shortcut(), ctrl_comma_shortcut()] {
-        let result = if focused {
-            global.register(shortcut.clone())
-        } else {
-            global.unregister(shortcut.clone())
-        };
+        if global.is_registered(shortcut.clone()) {
+            continue;
+        }
+        let result = global.register(shortcut.clone());
         debug_log_line(&format!(
-            "sync_shortcuts focused={focused} shortcut={shortcut:?} result={result:?}"
+            "sync_shortcuts shortcut={shortcut:?} result={result:?}"
         ));
     }
-}
-
-/// Recomputes focus from the real window state and updates the shortcuts.
-/// Must run on a worker thread: the window queries dispatch to the main thread
-/// and block until they complete.
-fn refresh_focus(app: &tauri::AppHandle) {
-    let focused = app
-        .webview_windows()
-        .values()
-        .any(|window| window.is_focused().unwrap_or(false));
-    app.state::<AppState>()
-        .focused
-        .store(focused, Ordering::SeqCst);
-    debug_log_line(&format!("refresh_focus focused={focused}"));
-    sync_shortcuts(app, focused);
-}
-
-/// Keeps the shortcut registration in sync with window focus. Debounced
-/// because moving focus between our own windows emits several events in a row.
-fn watch_focus(window: &tauri::WebviewWindow, app: tauri::AppHandle) {
-    window.on_window_event(move |event| {
-        if !matches!(
-            event,
-            tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Destroyed
-        ) {
-            return;
-        }
-        let handle = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            refresh_focus(&handle);
-        });
-    });
 }
 
 // ---------------------------------------------------------------------------
@@ -469,8 +430,7 @@ fn open_settings_impl(app: &tauri::AppHandle) -> Result<(), String> {
     .enable_clipboard_access()
     .browser_accelerator_keys(false)
     .build()
-    .map_err(|err| err.to_string())
-    .map(|window| watch_focus(&window, app.clone()))?;
+    .map_err(|err| err.to_string())?;
 
     Ok(())
 }
@@ -549,10 +509,6 @@ fn main() {
                     if !matches!(event.state(), ShortcutState::Pressed) {
                         return;
                     }
-                    if !app.state::<AppState>().focused.load(Ordering::SeqCst) {
-                        debug_log_line("hotkey ignored: window not focused");
-                        return;
-                    }
                     if shortcut == &ctrl_q_shortcut() {
                         app.exit(0);
                     } else if shortcut == &ctrl_comma_shortcut() {
@@ -566,8 +522,6 @@ fn main() {
         )
         .manage(AppState {
             config: Mutex::new(Config::default()),
-            // The window is focused on startup; focus events correct this if not.
-            focused: AtomicBool::new(true),
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -598,7 +552,7 @@ fn main() {
                 .download_dir()
                 .unwrap_or_else(|_| std::env::temp_dir());
 
-            let main_window = WebviewWindowBuilder::from_config(&handle, &window_config)?
+            WebviewWindowBuilder::from_config(&handle, &window_config)?
                 .data_directory(webview_data_dir(&handle))
                 .initialization_script(shell_script())
                 .enable_clipboard_access()
@@ -648,11 +602,9 @@ fn main() {
                 })
                 .build()?;
 
-            watch_focus(&main_window, handle.clone());
-            // Register right away so Ctrl+Q works from the first paint, even
-            // before any focus event arrives.
+            // Register right away so Ctrl+Q works from the first paint.
             let shortcut_handle = handle.clone();
-            std::thread::spawn(move || sync_shortcuts(&shortcut_handle, true));
+            std::thread::spawn(move || sync_shortcuts(&shortcut_handle));
 
             setup_tray(app)?;
             Ok(())

@@ -56,6 +56,8 @@ Prebuilt binaries are attached to [GitHub releases](https://github.com/driftywin
 | `Ctrl+Q` | Quit |
 | `Ctrl+,` | Server settings |
 
+`Ctrl+Q` / `Ctrl+,` are registered as native hotkeys while Anchor runs, so they work immediately (even before the web UI finishes loading) and do not depend on the webview receiving the key.
+
 ## Notes
 
 - The remote Anchor page is given a minimal Tauri capability (window dragging only) so the injected shell script can keep the frameless window usable.
