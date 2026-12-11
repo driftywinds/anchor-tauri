@@ -259,6 +259,21 @@ fn ctrl_comma_shortcut() -> Shortcut {
     Shortcut::new(Some(Modifiers::CONTROL), Code::Comma)
 }
 
+/// Writes a diagnostics line when `ANCHOR_TAURI_DEBUG` is set. Shared by the
+/// `debug_log` command and the native shortcut code.
+fn debug_log_line(message: &str) {
+    if std::env::var_os("ANCHOR_TAURI_DEBUG").is_none() {
+        return;
+    }
+    use std::io::Write;
+    let path = exe_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("anchor-tauri-debug.log");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 /// Registers or unregisters the native shortcuts. They are only registered
 /// while one of our windows is focused, so Ctrl+Q keeps its normal meaning in
 /// every other application.
@@ -270,9 +285,9 @@ fn sync_shortcuts(app: &tauri::AppHandle, focused: bool) {
         } else {
             global.unregister(shortcut.clone())
         };
-        if let Err(error) = result {
-            eprintln!("[anchor-tauri] shortcut {shortcut:?}: {error}");
-        }
+        debug_log_line(&format!(
+            "sync_shortcuts focused={focused} shortcut={shortcut:?} result={result:?}"
+        ));
     }
 }
 
@@ -287,6 +302,7 @@ fn refresh_focus(app: &tauri::AppHandle) {
     app.state::<AppState>()
         .focused
         .store(focused, Ordering::SeqCst);
+    debug_log_line(&format!("refresh_focus focused={focused}"));
     sync_shortcuts(app, focused);
 }
 
@@ -397,16 +413,7 @@ fn app_version() -> String {
 /// issues can be investigated on a real WebView2 without a devtools build.
 #[tauri::command]
 fn debug_log(message: String) {
-    if std::env::var_os("ANCHOR_TAURI_DEBUG").is_none() {
-        return;
-    }
-    use std::io::Write;
-    let path = exe_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("anchor-tauri-debug.log");
-    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{message}");
-    }
+    debug_log_line(&message);
 }
 
 #[tauri::command]
@@ -535,10 +542,15 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    debug_log_line(&format!(
+                        "hotkey shortcut={shortcut:?} state={:?}",
+                        event.state()
+                    ));
                     if !matches!(event.state(), ShortcutState::Pressed) {
                         return;
                     }
                     if !app.state::<AppState>().focused.load(Ordering::SeqCst) {
+                        debug_log_line("hotkey ignored: window not focused");
                         return;
                     }
                     if shortcut == &ctrl_q_shortcut() {
@@ -554,7 +566,8 @@ fn main() {
         )
         .manage(AppState {
             config: Mutex::new(Config::default()),
-            focused: AtomicBool::new(false),
+            // The window is focused on startup; focus events correct this if not.
+            focused: AtomicBool::new(true),
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -636,11 +649,10 @@ fn main() {
                 .build()?;
 
             watch_focus(&main_window, handle.clone());
-            let focus_handle = handle.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                refresh_focus(&focus_handle);
-            });
+            // Register right away so Ctrl+Q works from the first paint, even
+            // before any focus event arrives.
+            let shortcut_handle = handle.clone();
+            std::thread::spawn(move || sync_shortcuts(&shortcut_handle, true));
 
             setup_tray(app)?;
             Ok(())
