@@ -43,6 +43,8 @@ pnpm tauri build
 
 The exe is fully self-contained apart from the WebView2 runtime that ships with Windows 10/11. No installer, no admin rights, no registry changes.
 
+Prebuilt binaries are attached to [GitHub releases](https://github.com/driftywinds/anchor-tauri/releases).
+
 ### CI
 
 `.github/workflows/build.yml` builds the exe on `windows-latest` for every push/PR to `main`, uploads it as an artifact, and attaches it to the GitHub release when a `v*` tag is pushed.

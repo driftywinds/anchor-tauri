@@ -16,6 +16,9 @@ src-tauri/gen/
 anchor-tauri-data/
 anchor-tauri.json
 
+# Locally downloaded build output
+/release/
+
 # OS / editor noise
 .DS_Store
 Thumbs.db
