@@ -6,5 +6,5 @@
   "remote": {
     "urls": ["https://*", "https://*:*", "http://*", "http://*:*"]
   },
-  "permissions": ["core:window:allow-start-dragging"]
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-close"]
 }

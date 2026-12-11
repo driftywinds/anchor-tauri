@@ -1,6 +1,9 @@
 // Prevents an additional console window on Windows in all builds.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(target_os = "windows")]
+mod quit_hook;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -10,7 +13,6 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use url::Url;
 
 const MAIN_WINDOW: &str = "main";
@@ -181,8 +183,7 @@ fn shell_script() -> String {
         anchorInvoke('debug_log', { message: message }).catch(function () {});
     }
 
-    function anchorStartDragging() {
-        try {
+    function anchorStartDragging() {        try {
             if (window.__TAURI__ && window.__TAURI__.window) {
                 window.__TAURI__.window.getCurrentWindow().startDragging();
                 return;
@@ -222,9 +223,17 @@ fn shell_script() -> String {
         if (event.code === 'KeyQ') {
             event.preventDefault();
             event.stopPropagation();
-            anchorInvoke('quit_app').then(function () {
-                anchorDebug('quit_app resolved');
-            }).catch(function (error) {
+            // Closing the window is the same path a native titlebar uses; the
+            // command fallback guarantees the process exits even if the
+            // webview refuses to close itself.
+            try {
+                if (window.__TAURI__ && window.__TAURI__.window) {
+                    window.__TAURI__.window.getCurrentWindow().close();
+                }
+            } catch (error) {
+                anchorDebug('close failed: ' + error);
+            }
+            anchorInvoke('quit_app').catch(function (error) {
                 anchorDebug('quit_app failed: ' + error);
             });
         } else if (event.code === 'Comma') {
@@ -243,16 +252,8 @@ fn shell_script() -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Native shortcuts (Ctrl+Q / Ctrl+,)
+// Diagnostics
 // ---------------------------------------------------------------------------
-
-fn ctrl_q_shortcut() -> Shortcut {
-    Shortcut::new(Some(Modifiers::CONTROL), Code::KeyQ)
-}
-
-fn ctrl_comma_shortcut() -> Shortcut {
-    Shortcut::new(Some(Modifiers::CONTROL), Code::Comma)
-}
 
 /// Writes a diagnostics line when `ANCHOR_TAURI_DEBUG` is set. Shared by the
 /// `debug_log` command and the native shortcut code.
@@ -272,18 +273,6 @@ fn debug_log_line(message: &str) {
 /// Registers the native shortcuts once. They stay registered for the app's
 /// lifetime so Ctrl+Q quits instantly, even before the webview is ready. The
 /// injected JS handler remains as a fallback when registration is unavailable.
-fn sync_shortcuts(app: &tauri::AppHandle) {
-    let global = app.global_shortcut();
-    for shortcut in [ctrl_q_shortcut(), ctrl_comma_shortcut()] {
-        if global.is_registered(shortcut.clone()) {
-            continue;
-        }
-        let result = global.register(shortcut.clone());
-        debug_log_line(&format!(
-            "sync_shortcuts shortcut={shortcut:?} result={result:?}"
-        ));
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Downloads
@@ -499,27 +488,6 @@ fn main() {
                 let _ = window.set_focus();
             }
         }))
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
-                    debug_log_line(&format!(
-                        "hotkey shortcut={shortcut:?} state={:?}",
-                        event.state()
-                    ));
-                    if !matches!(event.state(), ShortcutState::Pressed) {
-                        return;
-                    }
-                    if shortcut == &ctrl_q_shortcut() {
-                        app.exit(0);
-                    } else if shortcut == &ctrl_comma_shortcut() {
-                        let app = app.clone();
-                        std::thread::spawn(move || {
-                            let _ = open_settings_impl(&app);
-                        });
-                    }
-                })
-                .build(),
-        )
         .manage(AppState {
             config: Mutex::new(Config::default()),
         })
@@ -602,9 +570,10 @@ fn main() {
                 })
                 .build()?;
 
-            // Register right away so Ctrl+Q works from the first paint.
-            let shortcut_handle = handle.clone();
-            std::thread::spawn(move || sync_shortcuts(&shortcut_handle));
+            // App-specific Ctrl+Q / Ctrl+,: the hook only acts while an Anchor
+            // window is in front and never swallows the key for other apps.
+            #[cfg(target_os = "windows")]
+            quit_hook::install(handle.clone());
 
             setup_tray(app)?;
             Ok(())

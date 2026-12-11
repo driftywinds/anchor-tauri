@@ -56,7 +56,7 @@ Prebuilt binaries are attached to [GitHub releases](https://github.com/driftywin
 | `Ctrl+Q` | Quit |
 | `Ctrl+,` | Server settings |
 
-`Ctrl+Q` / `Ctrl+,` are registered as native hotkeys while Anchor runs, so they work immediately (even before the web UI finishes loading) and do not depend on the webview receiving the key.
+`Ctrl+Q` / `Ctrl+,` are handled by a low-level keyboard hook that only observes the keys and always forwards them, so they are app-specific: they act only while an Anchor window is in front, and keep their normal meaning in every other application. Because the hook is native, the shortcuts work immediately, even before the web UI has finished loading. The injected page script provides a second path to the same actions.
 
 ## Notes
 
