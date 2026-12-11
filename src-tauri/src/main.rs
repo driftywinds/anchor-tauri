@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::webview::DownloadEvent;
+use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
@@ -91,13 +91,24 @@ fn save_config(app: &tauri::AppHandle, config: &Config) -> Result<(), String> {
     ))
 }
 
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(".anchor-tauri-write-test");
+    match fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// WebView2 user-data directory: cookies, local storage and IndexedDB live
 /// here, so the Anchor session survives restarts. Portable next to the exe
 /// when that directory is writable, otherwise the OS local-app-data folder.
 fn webview_data_dir(app: &tauri::AppHandle) -> PathBuf {
     if let Some(dir) = exe_dir() {
         let candidate = dir.join(DATA_DIR);
-        if fs::create_dir_all(&candidate).is_ok() {
+        if fs::create_dir_all(&candidate).is_ok() && dir_is_writable(&candidate) {
             return candidate;
         }
     }
@@ -429,10 +440,22 @@ fn main() {
                 .on_download(move |_webview, event| {
                     match event {
                         DownloadEvent::Requested { url, destination } => {
-                            let filename = sanitize_download_filename(
-                                url.path_segments()
-                                    .and_then(|mut segments| segments.next_back()),
-                            );
+                            // WebView2 usually fills in a suggested filename
+                            // (from Content-Disposition or the anchor's
+                            // `download` attribute) which is better than the
+                            // URL for blob downloads such as note exports.
+                            let suggested = destination
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or_default();
+                            let filename = if suggested.trim().is_empty() {
+                                sanitize_download_filename(
+                                    url.path_segments()
+                                        .and_then(|mut segments| segments.next_back()),
+                                )
+                            } else {
+                                sanitize_download_filename(Some(suggested))
+                            };
                             *destination = unique_download_path(&downloads_dir, &filename);
                         }
                         DownloadEvent::Finished { url, path, success } => {
@@ -445,6 +468,16 @@ fn main() {
                         _ => {}
                     }
                     true
+                })
+                .on_new_window(|url, _features| {
+                    // Links in notes (and anything using window.open) request a
+                    // new window. A second Tauri webview would have neither the
+                    // injected shell nor the capability, so hand http(s) URLs to
+                    // the system browser instead.
+                    if matches!(url.scheme(), "http" | "https") {
+                        let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+                    }
+                    NewWindowResponse::Deny
                 })
                 .build()?;
 

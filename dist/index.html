@@ -219,6 +219,16 @@
         try {
           const config = await invoke("get_config");
           if (config && config.server_url) {
+            let valid = false;
+            try {
+              const parsed = new URL(config.server_url);
+              valid = parsed.protocol === "http:" || parsed.protocol === "https:";
+            } catch {}
+            if (!valid) {
+              input.value = config.server_url;
+              setStatus("The saved server URL is invalid. Enter a new one.", true);
+              return;
+            }
             form.classList.add("hidden");
             titleEl.textContent = "Opening Anchor";
             leadEl.innerHTML = '<span class="spinner"></span>';
