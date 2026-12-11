@@ -1,0 +1,24 @@
+# Reference checkouts used for research only
+/anchor/
+/dsh-tauri/
+
+# Node
+node_modules/
+.pnpm-store/
+
+# Rust / Tauri
+/src-tauri/target/
+/src-tauri/gen/
+src-tauri/target/
+src-tauri/gen/
+
+# Local app data (portable mode writes these next to the exe)
+anchor-tauri-data/
+anchor-tauri.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
