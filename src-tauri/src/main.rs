@@ -162,7 +162,45 @@ fn shell_script() -> String {
     var DRAG_REGION_HEIGHT = __DRAG_HEIGHT__;
     var SKIP_TAGS = { A: 1, BUTTON: 1, INPUT: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1, LABEL: 1 };
 
-    document.addEventListener('mousedown', function (event) {
+    function anchorInvoke(command, args) {
+        try {
+            if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+                return window.__TAURI__.core.invoke(command, args);
+            }
+            if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
+                return window.__TAURI_INTERNALS__.invoke(command, args);
+            }
+        } catch (error) {
+            return Promise.reject(error);
+        }
+        return Promise.reject(new Error('Tauri IPC unavailable'));
+    }
+
+    function anchorDebug(message) {
+        anchorInvoke('debug_log', { message: message }).catch(function () {});
+    }
+
+    function anchorStartDragging() {
+        try {
+            if (window.__TAURI__ && window.__TAURI__.window) {
+                window.__TAURI__.window.getCurrentWindow().startDragging();
+                return;
+            }
+            var internals = window.__TAURI_INTERNALS__;
+            if (internals && internals.invoke && internals.metadata) {
+                var current = internals.metadata.currentWindow || internals.metadata.currentWebview;
+                internals.invoke('plugin:window|start_dragging', { label: current && current.label });
+            }
+        } catch (error) {
+            anchorDebug('startDragging failed: ' + error);
+        }
+    }
+
+    anchorDebug('shell installed href=' + location.href +
+        ' global=' + !!(window.__TAURI__ && window.__TAURI__.core) +
+        ' internals=' + !!window.__TAURI_INTERNALS__);
+
+    window.addEventListener('mousedown', function (event) {
         if (event.button !== 0) return;
         if (event.clientY > DRAG_REGION_HEIGHT) return;
         var target = event.target;
@@ -171,24 +209,31 @@ fn shell_script() -> String {
         if (typeof classList === 'string' && classList.split(/\s+/).indexOf('no-drag') !== -1) return;
         var region = window.getComputedStyle(target).getPropertyValue('-webkit-app-region');
         if (region && region.trim() === 'no-drag') return;
-        var tauri = window.__TAURI__;
-        if (tauri && tauri.window) {
-            tauri.window.getCurrentWindow().startDragging();
-        }
+        anchorStartDragging();
     }, true);
 
-    document.addEventListener('keydown', function (event) {
+    window.addEventListener('keydown', function (event) {
+        if (event.ctrlKey) {
+            anchorDebug('keydown code=' + event.code + ' ctrl=' + event.ctrlKey +
+                ' alt=' + event.altKey + ' meta=' + event.metaKey);
+        }
         if (!event.ctrlKey || event.altKey || event.metaKey) return;
-        var tauri = window.__TAURI__;
-        if (!tauri || !tauri.core) return;
         if (event.code === 'KeyQ') {
             event.preventDefault();
             event.stopPropagation();
-            tauri.core.invoke('quit_app').catch(function () {});
+            anchorInvoke('quit_app').then(function () {
+                anchorDebug('quit_app resolved');
+            }).catch(function (error) {
+                anchorDebug('quit_app failed: ' + error);
+            });
         } else if (event.code === 'Comma') {
             event.preventDefault();
             event.stopPropagation();
-            tauri.core.invoke('open_settings').catch(function () {});
+            anchorInvoke('open_settings').then(function () {
+                anchorDebug('open_settings resolved');
+            }).catch(function (error) {
+                anchorDebug('open_settings failed: ' + error);
+            });
         }
     }, true);
 })();
@@ -280,6 +325,23 @@ fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Diagnostics sink, only active when `ANCHOR_TAURI_DEBUG` is set in the
+/// environment. The injected shell script logs what it sees there so keyboard
+/// issues can be investigated on a real WebView2 without a devtools build.
+#[tauri::command]
+fn debug_log(message: String) {
+    if std::env::var_os("ANCHOR_TAURI_DEBUG").is_none() {
+        return;
+    }
+    use std::io::Write;
+    let path = exe_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("anchor-tauri-debug.log");
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 #[tauri::command]
 fn set_server_url(
     app: tauri::AppHandle,
@@ -331,6 +393,7 @@ fn open_settings_impl(app: &tauri::AppHandle) -> Result<(), String> {
     .data_directory(webview_data_dir(app))
     .initialization_script(shell_script())
     .enable_clipboard_access()
+    .browser_accelerator_keys(false)
     .build()
     .map_err(|err| err.to_string())?;
 
@@ -407,6 +470,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             app_version,
+            debug_log,
             set_server_url,
             open_settings,
             close_settings,
@@ -436,6 +500,7 @@ fn main() {
                 .data_directory(webview_data_dir(&handle))
                 .initialization_script(shell_script())
                 .enable_clipboard_access()
+                .browser_accelerator_keys(false)
                 .disable_drag_drop_handler()
                 .on_download(move |_webview, event| {
                     match event {
